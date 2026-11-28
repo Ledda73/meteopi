@@ -1,0 +1,166 @@
+/* ── MétéoPi · dashboard tactile 800×480 (paysage), dark theme ───────────── */
+
+:root {
+  --bg1: #0a1120;
+  --bg2: #12203a;
+  --card: rgba(255, 255, 255, 0.055);
+  --card-br: rgba(255, 255, 255, 0.09);
+  --txt: #e9f0fc;
+  --muted: #93a8c9;
+  --accent: #7dd3fc;
+  --sun: #fcd34d;
+  --warn: #fbbf24;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Échelle globale : 1rem ≈ 12.8 px sur 800×480, plafonnée sur grands écrans. */
+html { font-size: min(1.6vw, 3.05vh, 20px); }
+
+@media (pointer: coarse) { * { cursor: none !important; } }
+
+html, body { height: 100%; }
+
+body {
+  font-family: system-ui, "Segoe UI", Roboto, "Noto Sans", Cantarell, sans-serif;
+  background:
+    radial-gradient(120% 90% at 85% -10%, #1b3a5e 0%, var(--bg2) 45%, var(--bg1) 100%) fixed,
+    var(--bg1);
+  color: var(--txt);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+#app {
+  height: 100vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0.55rem;
+  padding: 0.7rem 0.9rem 0.8rem;
+}
+
+/* ── En-tête ─────────────────────────────────────────────────────────────── */
+header { display: flex; align-items: center; gap: 0.6rem; }
+
+.loc { display: flex; align-items: center; gap: 0.4rem; font-size: 1.15rem; font-weight: 600; min-width: 0; }
+.loc #place { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pin { width: 1.15rem; height: 1.15rem; color: var(--accent); flex: none; }
+.pin svg { width: 100%; height: 100%; }
+
+.badge {
+  font-size: 0.62rem; font-weight: 600; color: var(--muted);
+  border: 1px solid var(--card-br); border-radius: 999px;
+  padding: 0.15rem 0.5rem; margin-left: 0.25rem; white-space: nowrap;
+}
+
+.time { margin-left: auto; text-align: right; line-height: 1.05; }
+.clock { font-size: 2.3rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
+.date { display: block; font-size: 0.8rem; color: var(--muted); text-transform: capitalize; }
+
+.refresh {
+  margin-left: 0.8rem; width: 2.7rem; height: 2.7rem; flex: none;
+  border-radius: 50%; border: 1px solid var(--card-br);
+  background: var(--card); color: var(--accent);
+  font-size: 1.35rem; line-height: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+.refresh:active { background: rgba(125, 211, 252, 0.18); }
+body.loading .refresh { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Milieu : météo courante + métriques ─────────────────────────────────── */
+main {
+  display: grid;
+  grid-template-columns: minmax(11rem, 5fr) minmax(0, 7fr);
+  gap: 0.55rem;
+  min-height: 0;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-br);
+  border-radius: 1rem;
+  backdrop-filter: blur(6px);
+}
+
+.now {
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 0.15rem; padding: 0.4rem 0.6rem; min-height: 0;
+}
+.now-icon { width: 5.2rem; height: 5.2rem; }
+.temp { font-size: 4.3rem; font-weight: 800; line-height: 1; }
+.now-label { font-size: 1.15rem; font-weight: 600; text-align: center; }
+.feels { font-size: 0.85rem; color: var(--muted); }
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, 1fr);
+  gap: 0.55rem;
+  min-height: 0;
+}
+.metric {
+  display: flex; flex-direction: column; justify-content: center; gap: 0.12rem;
+  padding: 0.35rem 0.85rem; min-width: 0;
+}
+.metric .lab { font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.metric .val { font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.metric .sub { font-size: 0.72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── Bas : graphique + prévision 6 jours ─────────────────────────────────── */
+footer { display: grid; gap: 0.5rem; }
+
+.chart-wrap { height: 7.2rem; padding: 0.3rem 0.5rem; }
+#chart { width: 100%; height: 100%; display: block; }
+#chart .tline { fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
+#chart .bar { fill: #60a5fa; opacity: 0.3; }
+#chart .lbl { fill: #8ba3c7; font-size: 10px; }
+#chart .ext { fill: var(--txt); font-size: 11px; font-weight: 700; }
+#chart .now-line { stroke: var(--warn); stroke-width: 1.4; stroke-dasharray: 3 3; }
+#chart .empty { fill: #8ba3c7; font-size: 12px; }
+
+.days { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.5rem; }
+.day {
+  display: grid; grid-template-rows: auto auto auto; justify-items: center; align-content: center;
+  gap: 0.08rem; min-height: 4.6rem; padding: 0.35rem 0.2rem 0.45rem;
+  background: var(--card); border: 1px solid var(--card-br); border-radius: 0.8rem;
+  color: var(--txt); font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.day:active { transform: scale(0.97); }
+.day .d { font-size: 0.78rem; color: var(--muted); text-transform: capitalize; }
+.day .ic { width: 2.1rem; height: 2.1rem; }
+.day .t { font-size: 0.85rem; color: var(--muted); }
+.day .t b { color: var(--txt); font-size: 0.95rem; }
+.day.sel { border-color: var(--accent); background: rgba(125, 211, 252, 0.12); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* ── Icônes météo colorées ───────────────────────────────────────────────── */
+.wx { width: 100%; height: 100%; display: block; }
+.wx.clear, .wx.mainly-clear { color: var(--sun); }
+.wx.partly-cloudy { color: var(--sun); }
+.wx.overcast, .wx.mixed { color: #9fb4d0; }
+.wx.fog { color: #a8bdd6; }
+.wx.drizzle, .wx.rain-light, .wx.rain, .wx.rain-heavy, .wx.freezing-drizzle { color: var(--accent); }
+.wx.freezing-rain, .wx.sleet { color: #a5b4fc; }
+.wx.snow-light, .wx.snow, .wx.snow-heavy, .wx.flurries { color: #e0f2fe; }
+.wx.tstorm { color: #c4b5fd; }
+.wx.night { color: #bcd0ea; } /* nuit : tout en clair de lune (dernier = prioritaire) */
+
+/* ── Bandeau d'erreur / cache ────────────────────────────────────────────── */
+.banner {
+  position: fixed; top: 0.8rem; left: 50%; transform: translateX(-50%);
+  background: rgba(127, 29, 29, 0.92); border: 1px solid #ef4444; color: #fecaca;
+  padding: 0.5rem 1.1rem; border-radius: 0.7rem; font-size: 0.85rem;
+  z-index: 50; transition: opacity 0.5s; max-width: 92vw;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.banner.hidden { opacity: 0; pointer-events: none; }
+.banner.stale { background: rgba(120, 87, 15, 0.92); border-color: #d97706; color: #fde68a; }
+
+/* Grands écrans de dev : on garde tout lisible sans casser le 800×480. */
+@media (min-width: 1280px) {
+  #app { max-width: 1200px; margin-inline: auto; }
+}

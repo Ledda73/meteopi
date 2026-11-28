@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>MétéoPi</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛅</text></svg>" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <div class="loc"><span id="pin" class="pin"></span><span id="place">Chargement…</span><span id="provider" class="badge"></span></div>
+        <div class="time">
+          <span id="clock" class="clock">--:--:--</span>
+          <span id="date" class="date"></span>
+        </div>
+        <button id="refresh" class="refresh" type="button" aria-label="Actualiser">⟳</button>
+      </header>
+
+      <main>
+        <section class="card now">
+          <div id="now-icon" class="now-icon"></div>
+          <div id="temp" class="temp">--°</div>
+          <div id="now-label" class="now-label">Chargement…</div>
+          <div id="feels" class="feels"></div>
+        </section>
+
+        <section class="metrics">
+          <div class="card metric"><div class="lab">Vent</div><div class="val" id="m-wind-val">–</div><div class="sub" id="m-wind-sub"></div></div>
+          <div class="card metric"><div class="lab">Humidité</div><div class="val" id="m-hum-val">–</div><div class="sub" id="m-hum-sub"></div></div>
+          <div class="card metric"><div class="lab">Pression</div><div class="val" id="m-pres-val">–</div><div class="sub" id="m-pres-sub"></div></div>
+          <div class="card metric"><div class="lab">Indice UV</div><div class="val" id="m-uv-val">–</div><div class="sub" id="m-uv-sub"></div></div>
+          <div class="card metric"><div class="lab">Précipitations</div><div class="val" id="m-prec-val">–</div><div class="sub" id="m-prec-sub"></div></div>
+          <div class="card metric"><div class="lab">Soleil</div><div class="val" id="m-sun-val">–</div><div class="sub" id="m-sun-sub"></div></div>
+        </section>
+      </main>
+
+      <footer>
+        <div class="card chart-wrap"><svg id="chart" xmlns="http://www.w3.org/2000/svg"></svg></div>
+        <div id="days" class="days"></div>
+      </footer>
+    </div>
+    <div id="banner" class="banner hidden"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

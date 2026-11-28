@@ -1,0 +1,16 @@
+[Unit]
+Description=MétéoPi — kiosque Chromium (écran tactile)
+Documentation=file:__INSTALL_DIR__/README.md
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=__INSTALL_DIR__/kiosk/kiosk.sh
+Restart=always
+RestartSec=5
+# Laisse 20 s à Chromium pour s'éteindre proprement
+TimeoutStopSec=20
+
+[Install]
+WantedBy=graphical-session.target

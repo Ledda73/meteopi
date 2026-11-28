@@ -1,0 +1,153 @@
+# 🌦️ MétéoPi — dashboard météo kiosque pour Raspberry Pi
+
+Dashboard météo plein écran pensé pour un **écran tactile 800×480 en paysage**
+(Waveshare 5" HDMI et similaires), lancé en **mode kiosque Chromium** au
+démarrage du Raspberry Pi.
+
+```
+┌────────────────────────────────────────────────────────┐
+│ 📍 Yvonand, Suisse · Open-Meteo          14:32:07  ⟳  │
+│                                    samedi 28 novembre  │
+│ ┌───────────────┐  ┌────────┬────────┬────────┐        │
+│ │  ⛅            │  │ VENT   │ HUMID. │ PRESSION│       │
+│ │   7°          │  │ 12 km/h│  84 %  │ 1013 hPa│       │
+│ │ Partiellement │  ├────────┼────────┼────────┤        │
+│ │ nuageux       │  │ UV     │ PRÉCIP │ SOLEIL  │       │
+│ │ ressenti 4°   │  │ 1      │ 0 mm/h │ 07:53→16:48│    │
+│ └───────────────┘  └────────┴────────┴────────┘        │
+│ ┌────────────────── courbe 24 h ─────────────────────┐ │
+│ └────────────────────────────────────────────────────┘ │
+│ [ sam ] [ dim ] [ lun ] [ mar ] [ mer ] [ jeu ]        │
+└────────────────────────────────────────────────────────┘
+```
+
+## ✨ Ce qu'il fait
+
+- **Météo courante** : température, ressenti, libellé, icône jour/nuit.
+- **6 métriques** : vent + rafales + direction, humidité, pression, indice UV,
+  précipitations, lever/coucher du soleil.
+- **Courbe des 24 h** (température + probabilité de pluie, marqueur « maintenant »).
+- **Prévision 6 jours** tactile : **touche un jour → la courbe bascule sur ce jour**.
+- **Auto-rafraîchissement** toutes les 10 min, re-essai 60 s en cas de panne.
+- **Cache intelligent** : si le fournisseur tombe, le dashboard affiche les
+  dernières données connues (bandeau ambre) au lieu de mourir.
+- Kiosque : pas de curseur, pas de veille, Chromium relancé s'il plante.
+
+## 🧱 Architecture
+
+| Dossier | Rôle |
+|---|---|
+| `api/` | Backend **Python 3.11+ / FastAPI** (géré par **uv**) : proxy météo + cache + sert le frontend buildé |
+| `web/` | Frontend **Vite + TypeScript** (géré par **pnpm**), zéro dépendance runtime, icônes SVG maison |
+| `kiosk/` | Scripts + unités systemd pour le Raspberry Pi |
+| `scripts/` | Lancement de l'API pour systemd |
+
+Un seul process en production : **uvicorn sur le port 8000** sert à la fois
+`/api/*` et le dashboard.
+
+### Fournisseurs météo (interchangeables)
+
+| Fournisseur | Clé API | Notes |
+|---|---|---|
+| **Open-Meteo** (défaut) | aucune | gratuit, parfait en l'état |
+| **Tomorrow.io** | `TOMORROW_IO_API_KEY` | activé dès que la clé est dans `.env` (ou `METEO_PROVIDER=tomorrow.io`) |
+
+> 💡 Mapbox et LocationIQ ne sont **pas** des API météo (cartes, géocodage,
+> itinéraires) — c'est pourquoi le fournisseur météo proposé ici est
+> Tomorrow.io, que tu possèdes déjà.
+
+Le backend normalise tout en **codes WMO** : les deux fournisseurs produisent
+exactement le même JSON, les libellés français sont calculés côté API
+(`app/wmo.py`), et les codes Tomorrow.io sont traduits via `app/tomorrow_codes.py`
+(+ calcul lever/coucher du soleil maison dans `app/sun.py`, l'API Tomorrow.io
+ne les fournit pas).
+
+## 🚀 Développement (poste de dev)
+
+```bash
+cp .env.example .env          # optionnel : par défaut → Yvonand / Open-Meteo
+make install                  # uv sync + pnpm install
+
+make api                      # terminal 1 : API sur http://localhost:8000
+make web                      # terminal 2 : Vite sur http://localhost:5173 (proxy /api)
+
+make test                     # tests backend (pytest)
+make build                    # compile web/dist
+make run                      # mode prod local : http://localhost:8000 = dashboard complet
+```
+
+## 🍓 Déploiement Raspberry Pi (kiosque)
+
+Prérequis : Raspberry Pi OS (Bullseye/Bookworm), accès SSH, écran en paysage.
+
+```bash
+git clone <repo> ~/meteopi && cd ~/meteopi
+cp .env.example .env && nano .env        # ville, fuseau, clé Tomorrow.io…
+sudo -E ./kiosk/install-kiosk.sh         # ou : make kiosk
+sudo reboot
+```
+
+Le script :
+
+1. installe `chromium`, `unclutter`, `uv`, `pnpm` ;
+2. `uv sync` + `pnpm build` ;
+3. pose **`weather-api.service`** (système, port 8000, redémarrage auto) ;
+4. pose **`weather-kiosk.service`** (service *utilisateur*, Chromium `--kiosk`
+   sur `http://127.0.0.1:8000/`, curseur caché, veille désactivée via `xset`) ;
+5. rappelle les 2 réglages manuels : **login auto** (raspi-config) et
+   **`consoleblank=0`** dans `cmdline.txt`.
+
+### Logs & dépannage
+
+```bash
+journalctl -u weather-api -f                      # logs API
+systemctl --user status weather-kiosk             # état du kiosque
+sudo systemctl restart weather-api
+curl -s localhost:8000/api/health                 # sonde de santé
+DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # tester une autre URL
+```
+
+### Écran tactile
+
+- Rotation : `raspi-config` → *Display Options* (ou `display_hdmi_rotate`).
+- Le pavé tactile est nativement exploitable : les 6 jours sont des boutons,
+  le bouton ⟳ force l'actualisation, curseur masqué (`unclutter`).
+
+## ⚙️ Configuration (`.env`)
+
+| Variable | Défaut | Description |
+|---|---|---|
+| `METEO_PLACE` | `Yvonand, Suisse` | nom affiché |
+| `METEO_LAT` / `METEO_LON` | `46.80034` / `6.74249` | coordonnées |
+| `METEO_TZ` | `Europe/Zurich` | fuseau (nom IANA) |
+| `METEO_PROVIDER` | `auto` | `auto`, `open-meteo` ou `tomorrow.io` |
+| `TOMORROW_IO_API_KEY` | — | vide ⇒ Open-Meteo |
+| `CACHE_TTL` | `600` | TTL du cache (s) |
+| `PORT` | `8000` | port uvicorn |
+
+Trouver des coordonnées : <https://geocoding-api.open-meteo.com/v1/search?name=Ta+Ville&language=fr>
+
+## 🔌 API
+
+- `GET /api/weather` → payload complet (courant, 6 jours, horaires sur 6 jours)
+  - `?refresh=true` force un appel fournisseur
+- `GET /api/health` → `{status, provider, place, tz, cache_age_seconds}`
+
+## 🧪 Validation visuelle (sans Raspberry Pi)
+
+Le dépôt contient des scripts pour valider le rendu 800×480 avec un Chromium
+headless (utiles en CI ou sur un poste de dev Linux sans écran) :
+
+```bash
+# 1. Une fois : libs système de Chromium sans root (.deb extraits en local)
+./scripts/fetch-chrome-libs.sh
+
+# 2. Serveur lancé (make run) puis :
+PLAYWRIGHT_BROWSERS_PATH=... LD_LIBRARY_PATH=... \
+uv run --no-project --with playwright python scripts/layout-audit.py   # 11 contrôles
+uv run --no-project --with playwright python scripts/screenshot.py     # docs/screenshot-800x480.png
+```
+
+`layout-audit.py` vérifie : zéro scroll à 800×480, toutes les sections dans
+l'écran, courbe tracée, 6 boutons de jours ≥ 40 px (tactile), changement de
+jour au toucher, horloge qui tourne, bandeau d'erreur discret.
