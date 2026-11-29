@@ -79,10 +79,30 @@ make run                      # mode prod local : http://localhost:8000 = dashbo
 
 ## 🍓 Déploiement Raspberry Pi (kiosque)
 
-Prérequis : Raspberry Pi OS (Bullseye/Bookworm), accès SSH, écran en paysage.
+Prérequis : Raspberry Pi OS **avec bureau** (Bullseye/Bookworm), accès SSH, écran en paysage.
+
+### 1. Amener le projet sur le Pi
+
+**Option A — paquet avec frontend déjà compilé (recommandé).** Le Pi n'a alors
+besoin ni de Node, ni de pnpm, ni du registre npm :
 
 ```bash
-git clone <repo> ~/meteopi && cd ~/meteopi
+make build                             # sur le poste de dev → web/dist
+cd .. && tar --exclude='node_modules' --exclude='.venv' --exclude='.pytest_cache' \
+           --exclude='.uv-cache' --exclude='.env' -czf meteopi.tar.gz meteopi
+scp meteopi.tar.gz pi@<ip-du-pi>:~/    # puis : tar xzf meteopi.tar.gz
+```
+
+**Option B — cloner le dépôt** (le frontend sera compilé sur le Pi) :
+
+```bash
+git clone <repo> ~/meteopi
+```
+
+### 2. Installer
+
+```bash
+cd ~/meteopi
 cp .env.example .env && nano .env        # ville, fuseau, clé Tomorrow.io…
 sudo -E ./kiosk/install-kiosk.sh         # ou : make kiosk
 sudo reboot
@@ -90,13 +110,31 @@ sudo reboot
 
 Le script :
 
-1. installe `chromium`, `unclutter`, `uv`, `pnpm` ;
-2. `uv sync` + `pnpm build` ;
-3. pose **`weather-api.service`** (système, port 8000, redémarrage auto) ;
-4. pose **`weather-kiosk.service`** (service *utilisateur*, Chromium `--kiosk`
+1. installe `chromium`, `unclutter` et les polices ;
+2. installe `uv` dans `~/.local/bin`, puis `uv sync` ;
+3. **ignore Node et pnpm si `web/dist` est déjà là** ; sinon il bootstrap pnpm
+   dans `~/.local/bin` (corepack → installateur autonome → npm) et compile ;
+4. pose **`weather-api.service`** (système, `127.0.0.1:8000`, redémarrage auto) ;
+5. pose **`weather-kiosk.service`** (service *utilisateur*, Chromium `--kiosk`
    sur `http://127.0.0.1:8000/`, curseur caché, veille désactivée via `xset`) ;
-5. rappelle les 2 réglages manuels : **login auto** (raspi-config) et
+6. rappelle les 2 réglages manuels : **login auto** (raspi-config) et
    **`consoleblank=0`** dans `cmdline.txt`.
+
+> **`EACCES: permission denied, symlink … -> '/usr/bin/pnpm'` ?**
+> `corepack enable` crée ses shims à côté de son propre binaire (`/usr/bin` sur
+> Debian), ce qui est interdit à un utilisateur simple. Le script l'évite avec
+> `--install-directory "$HOME/.local/bin"`. Sur une version non mise à jour,
+> fais-le toi-même **sans sudo** :
+>
+> ```bash
+> curl -fsSL https://get.pnpm.io/install.sh | sh
+> export PATH="$HOME/.local/bin:$PATH" && pnpm --version
+> sudo -E ./kiosk/install-kiosk.sh    # relance
+> ```
+>
+> Même cause, autre symptôme : `su` reconstruit `PATH` depuis `/etc/login.defs`,
+> où `~/.local/bin` n'existe pas — c'est pourquoi `uv sync` et `pnpm build`
+> passent désormais par un lanceur qui répare le `PATH`.
 
 ### Logs & dépannage
 

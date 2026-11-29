@@ -19,27 +19,85 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# ── Exécuter une commande AS L'UTILISATEUR, avec un PATH qui voit ~/.local/bin ─
+# `su` reconstruit PATH depuis /etc/login.defs (ENV_PATH) : ~/.local/bin en est
+# absent, alors que uv et pnpm s'installent précisément là. Sans ce correctif,
+# `uv sync` et `pnpm build` échouent en « command not found » juste après une
+# installation pourtant réussie.
+USER_PATH="$RUN_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+as_user() {
+  su "$RUN_USER" -c "export PATH=\"$USER_PATH\"; export COREPACK_ENABLE_DOWNLOAD_PROMPT=0; $*"
+}
+
 info "Paquets système (chromium, unclutter, outils X)"
 apt-get update -y
 apt-get install -y --no-install-recommends \
-  unclutter x11-xserver-utils x11-utils fonts-liberation fonts-dejavu-core
+  ca-certificates curl unclutter x11-xserver-utils x11-utils \
+  fonts-liberation fonts-dejavu-core
 if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
   apt-get install -y chromium || apt-get install -y chromium-browser
 fi
 
 info "uv (gestionnaire Python)"
-if ! su "$RUN_USER" -c 'command -v uv' >/dev/null 2>&1; then
-  su "$RUN_USER" -c 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+if ! as_user 'command -v uv' >/dev/null 2>&1; then
+  as_user 'curl -LsSf https://astral.sh/uv/install.sh | sh'
 fi
 
-info "pnpm (gestionnaire Node)"
-if ! su "$RUN_USER" -c 'command -v pnpm' >/dev/null 2>&1; then
-  su "$RUN_USER" -c 'corepack enable' 2>/dev/null || npm install -g pnpm
-fi
+info "Dépendances Python"
+as_user "cd '$REPO/api' && uv sync"
 
-info "Dépendances Python + build du frontend"
-su "$RUN_USER" -c "cd '$REPO/api' && uv sync"
-su "$RUN_USER" -c "cd '$REPO/web' && pnpm install && pnpm build"
+# ── Frontend ────────────────────────────────────────────────────────────────
+# Un kiosque n'a aucun besoin de Node si web/dist a été compilé ailleurs :
+# c'est le chemin le plus sûr (et le plus rapide) sur un Raspberry Pi.
+if [ -f "$REPO/web/dist/index.html" ]; then
+  info "Frontend déjà compilé (web/dist) → ni Node ni pnpm sur cette machine"
+else
+  info "pnpm (gestionnaire Node)"
+  if ! as_user 'command -v pnpm' >/dev/null 2>&1; then
+    su "$RUN_USER" -c 'mkdir -p "$HOME/.local/bin"'
+
+    # Bug classique : `corepack enable` crée ses shims dans le répertoire du
+    # binaire corepack (/usr/bin sur Debian) → EACCES sous un utilisateur
+    # simple. --install-directory le force dans ~/.local/bin.
+    if as_user 'command -v corepack' >/dev/null 2>&1; then
+      info "  via corepack, dans ~/.local/bin"
+      as_user 'corepack enable pnpm --install-directory "$HOME/.local/bin"' || true
+    fi
+
+    # Build autonome pnpm : embarque son runtime Node, aucun prérequis.
+    if ! as_user 'command -v pnpm' >/dev/null 2>&1; then
+      info "  via l'installateur autonome pnpm"
+      as_user 'export PNPM_HOME="$HOME/.local/bin"; curl -fsSL https://get.pnpm.io/install.sh | sh' || true
+    fi
+
+    # Dernier recours : npm, mais dans un préfixe personnel (jamais /usr/lib).
+    if ! as_user 'command -v pnpm' >/dev/null 2>&1; then
+      info "  via npm, dans un préfixe personnel"
+      as_user 'export NPM_CONFIG_PREFIX="$HOME/.local"; npm install -g pnpm' || true
+    fi
+  fi
+
+  # `command -v` ne suffit pas : un shim corepack peut être présent mais
+  # incapable de télécharger sa version. On vérifie la version réelle.
+  if ! as_user 'pnpm --version' >/dev/null 2>&1; then
+    cat >&2 <<'EOF'
+✗ pnpm reste inutilisable pour l'utilisateur du kiosque.
+
+  A) À faire à la main, SANS sudo, puis relancer ce script :
+       curl -fsSL https://get.pnpm.io/install.sh | sh
+       export PNPM_HOME="$HOME/.local/bin" PATH="$HOME/.local/bin:$PATH"
+       pnpm --version
+
+  B) Ou supprimer Node du tableau : compiler le frontend sur le poste
+     de dev (make build) et livrer web/dist dans le paquet. Ce script
+     détecte web/dist et ne demande plus ni Node ni pnpm.
+EOF
+    exit 1
+  fi
+
+  info "Build du frontend"
+  as_user "cd '$REPO/web' && pnpm install && pnpm build"
+fi
 
 info "Service système : API (démarré au boot, réseau attendu)"
 sed -e "s#__INSTALL_DIR__#$REPO#g" -e "s#__USER__#$RUN_USER#g" \
