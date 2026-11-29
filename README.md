@@ -42,8 +42,9 @@ démarrage du Raspberry Pi.
 | `kiosk/` | Scripts + unités systemd pour le Raspberry Pi |
 | `scripts/` | Lancement de l'API pour systemd |
 
-Un seul process en production : **uvicorn sur le port 8000** sert à la fois
-`/api/*` et le dashboard.
+Un seul process en production : **uvicorn sur `127.0.0.1:8000`** sert à la fois
+`/api/*` et le dashboard — et rien d'autre que la machine elle-même ne peut
+l'atteindre (voir [Exposition réseau](#-exposition-réseau)).
 
 ### Fournisseurs météo (interchangeables)
 
@@ -104,7 +105,8 @@ journalctl -u weather-api -f                      # logs API
 systemctl --user status weather-kiosk             # état du kiosque
 sudo systemctl restart weather-api
 curl -s localhost:8000/api/health                 # sonde de santé
-DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # tester une autre URL
+DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # pointer le kiosque vers un AUTRE serveur
+                                                  # (sur l'autre machine : BIND_HOST à ouvrir)
 ```
 
 ### Écran tactile
@@ -124,6 +126,23 @@ DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # tester une autre URL
 | `TOMORROW_IO_API_KEY` | — | vide ⇒ Open-Meteo |
 | `CACHE_TTL` | `600` | TTL du cache (s) |
 | `PORT` | `8000` | port uvicorn |
+| `BIND_HOST` | `127.0.0.1` | interface d'écoute — **localhost par défaut**, voir ci-dessous |
+
+### 🔒 Exposition réseau
+
+Par défaut le serveur n'écoute que sur **`127.0.0.1`** : le dashboard n'est
+joignable **que depuis la machine qui le fait tourner**, rien d'autre sur le LAN
+ne peut voir le port 8000. Le kiosque vise `http://127.0.0.1:8000/`, il n'a donc
+besoin d'aucun réglage supplémentaire.
+
+Pour exposer le dashboard à d'autres machines (téléphone, autre écran) :
+
+```bash
+echo 'BIND_HOST=0.0.0.0' >> .env && sudo systemctl restart weather-api
+```
+
+Préfère une interface précise (`BIND_HOST=192.168.1.50`) à `0.0.0.0` si tu peux :
+l'API n'a **aucune authentification**, tout hôte du réseau pourrait la consommer.
 
 Trouver des coordonnées : <https://geocoding-api.open-meteo.com/v1/search?name=Ta+Ville&language=fr>
 

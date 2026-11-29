@@ -8,6 +8,9 @@ Wants=network-online.target
 Type=simple
 User=__USER__
 WorkingDirectory=__INSTALL_DIR__/api
+# .env peut définir PORT et BIND_HOST. Sans BIND_HOST, l'API n'écoute que
+# sur 127.0.0.1 : invisible depuis le reste du réseau. BIND_HOST=0.0.0.0
+# dans .env pour l'exposer au LAN (à faire sciemment).
 EnvironmentFile=-__INSTALL_DIR__/.env
 Environment=PYTHONUNBUFFERED=1
 ExecStart=__INSTALL_DIR__/scripts/run-api.sh
