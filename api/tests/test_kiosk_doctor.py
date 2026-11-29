@@ -6,8 +6,8 @@ weather-kiosk` répond « inactive (dead) ». Ces deux faits n'ont pas la même
 cause, et doctor.sh doit les nommer séparément — sinon on redémarre les deux
 services au hasard et la panne revient.
 
-Les tests bouchonnent systemctl / journalctl / ss / curl / pgrep pour rejouer
-des états de machine, et vérifient que le verdict tombe juste.
+Les tests bouchonnent systemctl / journalctl / ss / curl / pgrep / xrandr pour
+rejouer des états de machine, et vérifient que le verdict tombe juste.
 """
 
 import os
@@ -97,6 +97,16 @@ echo "$CHROME_PID"
 . "$STUB_ENV"
 echo "x:$(id -un):1000:1000::${USER_HOME}:/bin/bash"
 """,
+    # xrandr bouchonné : « --query » renvoie l'état de dalle du scénario, où la
+    # rotation EN COURS est le premier mot entre parenthèses, comme sur le vrai
+    # Pi. Sans bouchon, la rotation serait seulement « invisible » : un test
+    # vert ne prouverait rien.
+    "xrandr": """\
+#!/usr/bin/env bash
+. "$STUB_ENV"
+[ "${1-}" = "--query" ] || exit 0
+[ -n "$XRANDR_ETAT" ] && cat "$XRANDR_ETAT"
+""",
 }
 
 HEALTHY = {
@@ -115,7 +125,9 @@ HEALTHY = {
 }
 
 
-def make_env(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, **overrides) -> tuple[Path, Path]:
+def make_env(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, *,
+             xrandr_etat: str | None = None, env_text: str | None = None,
+             **overrides) -> tuple[Path, Path]:
     """Fabrique le PATH bouchonné + le faux home, et rend tout cela sourçable."""
     scenario = {**HEALTHY, **overrides}
     bin_dir = tmp_path / "bin"
@@ -124,6 +136,19 @@ def make_env(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, **overrides
         stub = bin_dir / name
         stub.write_text(body, encoding="utf-8")
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+    # X présent mais aucune dalle indiquée : le cas « xrandr ne voit rien », ni
+    # plantage, ni rotation inventée.
+    scenario["XRANDR_ETAT"] = ""
+    if xrandr_etat is not None:
+        etat = tmp_path / "xrandr_etat"
+        etat.write_text(xrandr_etat, encoding="utf-8")
+        scenario["XRANDR_ETAT"] = str(etat)
+
+    # Le .env du dépôt est absent dans les tests ; run_doctor pointe toujours
+    # ENV_FILE sur « tmp_path/env », créé seulement quand un scénario en veut un.
+    if env_text is not None:
+        (tmp_path / "env").write_text(env_text, encoding="utf-8")
 
     stub_env = tmp_path / "scenario.sh"
     stub_env.write_text(
@@ -139,14 +164,20 @@ def make_env(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, **overrides
     return bin_dir, stub_env
 
 
-def run_doctor(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, **overrides) -> str:
-    bin_dir, stub_env = make_env(tmp_path, kiosk_unit_text=kiosk_unit_text, **overrides)
+def run_doctor(tmp_path: Path, kiosk_unit_text: str = KIOSK_UNIT_TEXT, *,
+               xrandr_etat: str | None = None, env_text: str | None = None,
+               **overrides) -> str:
+    bin_dir, stub_env = make_env(tmp_path, kiosk_unit_text=kiosk_unit_text,
+                                 xrandr_etat=xrandr_etat, env_text=env_text, **overrides)
     env = {
         **os.environ,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "STUB_ENV": str(stub_env),
         "API_UNIT": str(tmp_path / "weather-api.service"),
         "KIOSK_UNIT": str(tmp_path / "home" / ".config" / "systemd" / "user" / "weather-kiosk.service"),
+        # Jamais le vrai .env du dépôt : la suite ne doit dépendre ni de la
+        # machine qui la lance, ni d'un réglage ajouté hier soir sur le Pi.
+        "ENV_FILE": str(tmp_path / "env"),
         # Pas de session graphique dans un conteneur : on la bouchonne.
         "XDG_SESSION_TYPE": "x11",
         "DISPLAY": ":0",
@@ -253,3 +284,62 @@ def test_port_invalide_dans_env_est_signale_sans_fausser_le_rapport(tmp_path):
     assert "Écoute sur le port 8000" in result.stdout  # contrôles faits sur une valeur sûre
     assert "integer expression" not in result.stdout + result.stderr
     assert "Verdict" in result.stdout
+
+
+# ── La rotation de l'écran, lue sans rien toucher ────────────────────────────
+# La dalle de ce kiosque se pose à l'envers : « normal » est chez nous un écran
+# tête en bas. Ce réglage a vécu hors du dépôt (raspi-config / config.txt) et il
+# s'est effacé sans laisser de trace ; le diagnostic doit donc le montrer, sinon
+# le « pourquoi l'écran est à l'envers ? » retombe sur l'humain.
+
+DALLE_DROITE = """Screen 0: minimum 320 x 200, current 800 x 480, maximum 7680 x 7680
+HDMI-1 connected primary 800x480+0+0 (normal left inverted right x axis y axis) 154mm x 86mm
+DVI-0 disconnected (normal left inverted right x axis y axis)
+"""
+
+DALLE_TOURNEE = """Screen 0: minimum 320 x 200, current 480 x 800, maximum 7680 x 7680
+HDMI-1 connected primary 480x800+0+0 (inverted right normal left x axis y axis) 154mm x 86mm
+"""
+
+
+def test_dalle_remise_droite_est_signalee_et_reparee(tmp_path):
+    """Le diagnostic ne se contente pas du constat : il donne la commande exacte
+    et, si X refuse (panneau DSI), la solution firmware — sinon on cherche une
+    heure dans raspi-config ce que deux lignes résolvent."""
+    sortie = run_doctor(tmp_path, xrandr_etat=DALLE_DROITE)
+    assert "à l'envers du souhaité" in sortie, sortie
+    assert "HDMI-1 en normal" in sortie, "la sortie fautive et son sens actuel"
+    assert "xrandr --output HDMI-1 --rotate inverted" in sortie
+    assert "display_hdmi_rotate=2" in sortie
+    assert "KO 0" in sortie, "un écran mal tourné gêne, il ne bloque pas le rapport"
+
+
+def test_dalle_deja_a_lenvers_du_bon_sens_ne_signale_rien(tmp_path):
+    sortie = run_doctor(tmp_path, xrandr_etat=DALLE_TOURNEE)
+    assert "écran dans le sens demandé" in sortie, sortie
+    assert "à l'envers du souhaité" not in sortie
+    assert "KO 0" in sortie
+
+
+def test_le_sens_demande_par_env_est_celui_verifie(tmp_path):
+    """Avec METEOPI_ECRAN_ROTATION=none dans .env, c'est « droit » qu'il faut
+    attendre : sinon le doctor crie sur un écran voulu normal."""
+    sortie = run_doctor(tmp_path, xrandr_etat=DALLE_TOURNEE,
+                        env_text="METEOPI_ECRAN_ROTATION=none\n")
+    assert "le kiosque veut « normal »" in sortie, sortie
+    assert "xrandr --output HDMI-1 --rotate normal" in sortie
+
+    sortie = run_doctor(tmp_path, xrandr_etat=DALLE_DROITE,
+                        env_text="METEOPI_ECRAN_ROTATION=none\n")
+    assert "écran dans le sens demandé" in sortie
+
+
+def test_reglage_inconnu_ne_fait_pas_planter_le_diagnostic(tmp_path):
+    """Un .env tapé de mémoire. Le doctor replie sur le défaut du dépôt, comme
+    kiosk.sh, et le rapport doit finir — un diagnostic qui meurt n'en est pas un."""
+    for valeur in ("gauche", "180", "inverted "):
+        sortie = run_doctor(tmp_path / valeur.replace(" ", "_"),
+                            xrandr_etat=DALLE_TOURNEE,
+                            env_text=f"METEOPI_ECRAN_ROTATION={valeur}\n")
+        assert "Verdict" in sortie
+        assert "écran dans le sens demandé" in sortie, f"{valeur} devait replier sur inverted"

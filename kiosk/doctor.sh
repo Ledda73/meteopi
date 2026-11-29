@@ -116,6 +116,50 @@ else
   note "et PartOf propage l'arrêt : si la cible tombe, le kiosque meurt avec elle (d'où « dead »)."
 fi
 
+# La dalle de ce kiosque se pose à l'envers : kiosk.sh lui rend sa rotation à
+# chaque tour de boucle. Le comparer ici sert les matins où l'écran est tête en
+# bas avec un kiosque bien vivant — ou l'inverse : un écran correct rendu
+# possible seulement parce que le firmware, pas X, fait la rotation.
+case "${METEOPI_ECRAN_ROTATION:-}" in
+  '')              ROTATION_VUEUE="$(env_get METEOPI_ECRAN_ROTATION inverted)" ;;
+  *)               ROTATION_VUEUE="$METEOPI_ECRAN_ROTATION" ;;
+esac
+case "$ROTATION_VUEUE" in
+  none)            ROTATION_VUEUE="normal" ;;
+  normal|left|inverted|right) ;;
+  *)               ROTATION_VUEUE="inverted" ;;
+esac
+if ! have xrandr; then
+  note "xrandr absent : rotation de l'écran invisible ici (sudo apt install x11-xserver-utils)"
+elif [ -z "${DISPLAY:-}" ]; then
+  note "DISPLAY non défini : rien à lire sur la rotation (le kiosque, lui, vise :0)"
+else
+  # xrandr liste les rotations supportées en mettant la rotation EN COURS en
+  # premier, entre parenthèses : on ne garde que ce premier mot.
+  ROTATION_ETAT="$(xrandr --query 2>/dev/null | awk '/ connected/ && /\(/ { l=$0; sub(/.*\(/, "", l); sub(/ .*/, "", l); printf "%s%s=%s", SEP, $1, l; SEP=" " }')"
+  if [ -z "$ROTATION_ETAT" ]; then
+    note "aucune sortie d'écran connectée sur $DISPLAY ; le kiosque demande « $ROTATION_VUEUE »"
+  else
+    ROTATION_FAUSSE=""; ECRAN_FAUTIF=""
+    for paire in $ROTATION_ETAT; do
+      sortie="${paire%%=*}"; vue="${paire##*=}"
+      if [ "$vue" != "$ROTATION_VUEUE" ]; then
+        ROTATION_FAUSSE="${ROTATION_FAUSSE}${ROTATION_FAUSSE:+ }$sortie en $vue"
+        [ -n "$ECRAN_FAUTIF" ] || ECRAN_FAUTIF="$sortie"
+      fi
+    done
+    if [ -z "$ROTATION_FAUSSE" ]; then
+      ok "écran dans le sens demandé ($ROTATION_ETAT)"
+    else
+      warn "écran à l'envers du souhaité : $ROTATION_FAUSSE, le kiosque veut « $ROTATION_VUEUE »"
+      note "Kiosque vivant ? il corrige au tour suivant. Inactif : systemctl --user restart weather-kiosk"
+      note "À la main : DISPLAY=:0 xrandr --output ${ECRAN_FAUTIF:-HDMI-1} --rotate $ROTATION_VUEUE"
+      note "Si X refuse (panneau DSI) : display_hdmi_rotate=2 dans /boot/firmware/config.txt, puis redémarrer"
+      note "Rotation faite DEUX FOIS (firmware + X) = écran droit devenu faux : garder un seul des deux"
+    fi
+  fi
+fi
+
 # ── 2. L'API ────────────────────────────────────────────────────────────────
 sec "2. API météo (weather-api, service système)"
 API_STATE="inconnu"

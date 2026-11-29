@@ -157,11 +157,31 @@ DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # pointer le kiosque vers un A
 > `loginctl show-user pi -p Linger` doit répondre `linger=yes`, sinon le kiosque
 > n'a pas de session hors connexion et il ne démarre pas au boot.
 
+> **L'écran est tête en bas ?** `journalctl --user -u weather-kiosk | grep écran`
+> dit ce que le kiosque a demandé et ce que la dalle a accepté. Le sens voulu est
+> `METEOPI_ECRAN_ROTATION` (`inverted` par défaut, voir *Écran tactile* plus
+> bas) : la rotation est un réglage du dépôt précisément parce qu'un
+> `raspi-config` fait à la main s'efface sans laisser de trace.
+
 ### Écran tactile
 
-- Rotation : `raspi-config` → *Display Options* (ou `display_hdmi_rotate`).
+- **Rotation : réglée par le dépôt, pas par `raspi-config`.** `METEOPI_ECRAN_ROTATION`
+  (défaut `inverted`) est appliquée par `kiosk.sh` via `xrandr` à chaque tour de
+  boucle. Une rotation réglée à la main sur le Pi n'est dans aucun fichier suivi
+  par git : elle s'efface au reflash, au changement de carte SD, parfois à un
+  simple redémarrage — et l'écran se retrouve tête en bas un matin sans que rien
+  n'ait changé ici. Écran monté à l'endroit : `METEOPI_ECRAN_ROTATION=none`.
+- **Un seul des deux.** `display_hdmi_rotate=2` dans `/boot/firmware/config.txt`
+  *et* la rotation X11 font 360° : l'écran est de nouveau faux. Le firmware sert
+  quand X refuse de tourner la dalle (panneau DSI) ; le journal du kiosque le dit
+  et donne la ligne à écrire.
+- `./kiosk/doctor.sh` compare le sens réel des dalles (`xrandr --query`) au sens
+  demandé et rend la commande qui remet tout d'aplomb.
 - Le pavé tactile est nativement exploitable : les 6 jours sont des boutons,
   le bouton ⟳ force l'actualisation, curseur masqué (`unclutter`).
+  Sous 180°, libinput suit la transformation RandR et le tactile garde ses
+  coordonnées ; s'il partait en diagonale inverse, c'est ici qu'il faut le
+  recaler (`xinput`), pas dans le dashboard.
 
 ## ⚙️ Configuration (`.env`)
 
@@ -182,6 +202,10 @@ Les réglages du kiosque vivent dans le même `.env` (lus par
 le kiosque est mort en silence une première fois. Une valeur invalide est
 désormais rejetée, remplacée par le défaut, et écrite dans le journal.
 
+`METEOPI_ECRAN_ROTATION` (un mot, dans une liste bornée) et `DASH_URL` (une URL)
+échappent aux entiers — même règle pourtant : une valeur hors liste est
+refusée, remplacée par le défaut, et écrite dans le journal.
+
 | Variable | Défaut | Description |
 |---|---|---|
 | `METEOPI_PAUSE_MIN` | `3` | attente avant relance de Chromium (s) ; double à chaque crash |
@@ -189,6 +213,7 @@ désormais rejetée, remplacée par le défaut, et écrite dans le journal.
 | `METEOPI_CRASH_AFTER` | `20` | Chromium mort avant ça (s) compte comme un crash |
 | `METEOPI_CRASH_STREAK` | `3` | crashes d'affilée ⇒ profil réinitialisé + GPU désactivé |
 | `METEOPI_LOG_MAX_BYTES` | `1048576` | rotation de `kiosk.log` |
+| `METEOPI_ECRAN_ROTATION` | `inverted` | sens de l'écran : `normal`/`none`, `left`, `inverted`, `right` |
 | `DASH_URL` | `http://127.0.0.1:8000/` | cible du kiosque, `http(s)://` obligatoire |
 
 ### 🔒 Exposition réseau

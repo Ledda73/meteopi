@@ -72,7 +72,13 @@ ENTIER=""
 entier() { # entier <nom> <valeur> <defaut> <min> <max>
   local nom="$1" brut="${2-}" def="$3" min="$4" max="$5" v
   case "$brut" in
-    ''|*[!0-9]*)
+    # Une variable absente ou vide n'est pas une valeur abusive : c'est le
+    # silence, et le défaut s'applique sans rien réclamer. Sans cette branche,
+    # un .env partiel faisait sortir cinq « corrections » imaginaires du journal
+    # à chaque démarrage — et le vrai rejet s'y noyait.
+    '')
+      v="$def" ;;
+    *[!0-9]*)
       v="$def"
       REJETES="${REJETES}${REJETES:+ · }${nom} « ${brut} » n'est pas un entier → ${def}" ;;
     *)
@@ -100,6 +106,24 @@ if [ "$PAUSE_MIN" -gt "$PAUSE_MAX" ]; then
   REJETES="${REJETES}${REJETES:+ · }METEOPI_PAUSE_MIN (${PAUSE_MIN} s) au-dessus de METEOPI_PAUSE_MAX : PAUSE_MAX relevé à ${PAUSE_MIN} s"
   PAUSE_MAX="$PAUSE_MIN"
 fi
+
+# ── rotation de l'écran ─────────────────────────────────────────────────────
+# L'écran de ce kiosque se pose à l'envers : sans rotation logicielle, tout
+# s'affiche la tête en bas. Ce réglage vivait dans raspi-config / config.txt,
+# hors du dépôt — donc invisible, et il s'est évaporé un jour sans que le
+# moindre journal dise quoi que ce soit. Il vit ici désormais : redit à chaque
+# démarrage, corrigeable depuis le .env, sans retoucher au système.
+#
+# Valeurs = celles de xrandr. « none » se lit « normal », pour qu'un écran monté
+# à l'endroit s'écrive aussi simplement qu'un écran monté à l'envers.
+ROTATION_DEFAUT="inverted"
+case "${METEOPI_ECRAN_ROTATION:-}" in
+  '')              ROTATION_ECRAN="$ROTATION_DEFAUT" ;;
+  none|normal)     ROTATION_ECRAN="normal" ;;
+  left|inverted|right) ROTATION_ECRAN="$METEOPI_ECRAN_ROTATION" ;;
+  *)               ROTATION_ECRAN="$ROTATION_DEFAUT"
+                   REJETES="${REJETES}${REJETES:+ · }METEOPI_ECRAN_ROTATION « ${METEOPI_ECRAN_ROTATION} » n'est pas normal|left|inverted|right → ${ROTATION_DEFAUT}" ;;
+esac
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -169,6 +193,59 @@ wait_for_x() {
 
 api_up() { have curl || return 0; curl -fsS -m 3 -o /dev/null "$HEALTH_URL" 2>/dev/null; }
 
+# ── tourner l'écran dans le sens où la dalle est montée ──────────────────────
+# xrandr énumère les rotations supportées en plaçant en premier, entre
+# parenthèses, celle qui s'applique : « HDMI-1 connected 800x480+0+0
+# (inverted right normal left x axis y axis) ». On s'en sert pour ne
+# reprogrammer l'écran que s'il n'y est pas déjà : le refaire à chaque relance
+# de Chromium ferait clignoter la dalle pendant toute une boucle de crash.
+sorties_ecran() {
+  xrandr --query 2>/dev/null | awk '/ connected/ {print $1}'
+}
+
+rotation_courante() { # rotation_courante <sortie> → « normal », « inverted »… (vide si illisible)
+  xrandr --query 2>/dev/null \
+    | awk -v s="$1" '$1 == s && / connected/ {print; exit}' \
+    | sed -n 's/.*(\([a-z]*\).*/\1/p'
+}
+
+# Un refus du panneau ne sert à rien répété toutes les 3 s : on le dit une fois.
+ROTATION_DEJADITE=""
+rotation_ecran() {
+  if ! have xrandr; then
+    if [ -z "$ROTATION_DEJADITE" ]; then
+      ROTATION_DEJADITE=1
+      log "xrandr introuvable : rotation « ${ROTATION_ECRAN} » non appliquée (sudo apt install x11-xserver-utils)"
+    fi
+    return 0
+  fi
+
+  local sorties sortie courante
+  sorties="$(sorties_ecran)"
+  if [ -z "$sorties" ]; then
+    if [ -z "$ROTATION_DEJADITE" ]; then
+      ROTATION_DEJADITE=1
+      log "aucune sortie d'écran connectée sur X $DISPLAY : rotation « ${ROTATION_ECRAN} » non appliquée"
+    fi
+    return 0
+  fi
+
+  # Les noms de sorties X ne contiennent jamais d'espace : la découpe est sûre.
+  for sortie in $sorties; do
+    courante="$(rotation_courante "$sortie")"
+    if [ "$courante" = "$ROTATION_ECRAN" ]; then
+      continue
+    fi
+    if xrandr --output "$sortie" --rotate "$ROTATION_ECRAN" 2>/dev/null; then
+      log "écran ${sortie} tourné en « ${ROTATION_ECRAN} »${courante:+ (il était « ${courante} »)}"
+    elif [ -z "$ROTATION_DEJADITE" ]; then
+      ROTATION_DEJADITE=1
+      log "le panneau ${sortie} refuse la rotation « ${ROTATION_ECRAN} » côté X : tourner la dalle au firmware — display_hdmi_rotate=2 dans /boot/firmware/config.txt (0 normal, 1 à 90°, 2 à 180°, 3 à 270°), puis redémarrer"
+    fi
+  done
+  return 0
+}
+
 # Cible de la navigation : le dashboard s'il répond, sinon la page de repli
 # (elle se recharge jusqu'au retour de l'API — c'est ce qui empêche l'écran
 # de rester figé sur « 127.0.0.1 a refusé de se connecter »).
@@ -226,14 +303,14 @@ CHROME_FLAGS=(
 )
 EXTRA_FLAGS=""
 
-log "démarrage du kiosque — Chromium : $CHROME · cible : $DASH_URL · profil : $PROFILE_DIR"
+log "démarrage du kiosque — Chromium : $CHROME · cible : $DASH_URL · profil : $PROFILE_DIR · écran : $ROTATION_ECRAN"
 
 # ── boucle de surveillance ──────────────────────────────────────────────────
 pause="$PAUSE_MIN"
 crashes=0
 while true; do
   wait_for_x
-
+  rotation_ecran
   target="$(kiosk_target)"
   [ "$target" = "$DASH_URL" ] || log "API injoignable sur $HEALTH_URL → page de repli offline.html"
 

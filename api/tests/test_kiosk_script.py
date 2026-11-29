@@ -17,6 +17,9 @@ Ce que ces tests verrouillent :
    fatale en non interactif) : le kiosque mourait là, code 1, sans un mot.
 5. Le backoff ne doit pas rendre le kiosque sourd au SIGTERM : sinon systemd
    (TimeoutStopSec=20) tue à l'électricité et le journal reste muet.
+6. L'écran de ce kiosque se monte à l'envers : la rotation de 180° doit venir
+   du dépôt, pas d'un `raspi-config` oublié hors de vue — sinon elle disparaît
+   sans laisser de trace et l'affichage se retrouve tête en bas un matin.
 """
 
 import os
@@ -39,6 +42,18 @@ n=$(( $(cat "$STUB_DIR/n") + 1 ))
 echo "$n" > "$STUB_DIR/n"
 printf '%s\\n' "$@" > "$STUB_DIR/args.$n"
 exit "$CHROME_CODE"
+"""
+
+# Faux xrandr : `--query` renvoie l'état de dalle choisi par le test, toute
+# autre commande est notée dans « xrandr.log » (c'est ce qu'on vérifie).
+STUB_XRANDR = """\
+#!/usr/bin/env bash
+if [ "${1-}" = "--query" ]; then
+  cat "$ETAT"
+  exit 0
+fi
+printf '%s\\n' "$*" >> "$STUB_DIR/xrandr.log"
+exit "${XRANDR_CODE:-0}"
 """
 
 
@@ -122,7 +137,8 @@ def run_kiosk(tmp_path: Path, *, api_up: bool, chrome_code: int = 0, wait_for: s
 # revenue. Ici, stderr est aussi capturé : une erreur arithmétique doit être
 # visible, pas noyée dans DEVNULL.
 
-def kiosk_hote(tmp_path: Path, env_sur: dict, *, chrome_code: int = 0, api_up: bool = True):
+def kiosk_hote(tmp_path: Path, env_sur: dict, *, chrome_code: int = 0, api_up: bool = True,
+               xrandr_etat: str | None = None):
     d = tmp_path / "hote"
     stub, home = d / "stub", d / "home"
     stub.mkdir(parents=True)
@@ -137,6 +153,13 @@ def kiosk_hote(tmp_path: Path, env_sur: dict, *, chrome_code: int = 0, api_up: b
     curl.write_text("#!/usr/bin/env bash\nexit 0\n" if api_up
                     else "#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
     curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+    if xrandr_etat is not None:
+        # Le conteneur n'a pas de xrandr : sans faux xrandr, la rotation est
+        # simplement ignorée par kiosk.sh et un test « vert » ne prouverait rien.
+        (d / "etat").write_text(xrandr_etat, encoding="utf-8")
+        xrandr = stub / "xrandr"
+        xrandr.write_text(STUB_XRANDR, encoding="utf-8")
+        xrandr.chmod(xrandr.stat().st_mode | stat.S_IEXEC)
 
     env = {
         **os.environ,
@@ -148,6 +171,8 @@ def kiosk_hote(tmp_path: Path, env_sur: dict, *, chrome_code: int = 0, api_up: b
         "DISPLAY": ":0",
         **env_sur,
     }
+    if xrandr_etat is not None:
+        env["ETAT"] = str(d / "etat")
     stderr_file = d / "stderr.log"
     proc = subprocess.Popen(
         ["bash", str(KIOSK_SH)], env=env,
@@ -160,6 +185,13 @@ def kiosk_hote(tmp_path: Path, env_sur: dict, *, chrome_code: int = 0, api_up: b
 
 def journal(r) -> str:
     return r["log_file"].read_text(encoding="utf-8") if r["log_file"].exists() else ""
+
+
+def ordres_xrandr(r) -> list[str]:
+    """Les vraies commandes passées à xrandr (hors `--query`, qui est de la
+    lecture). C'est la seule preuve que l'écran a été tourné, pas juste « dit »."""
+    f = r["dir"] / "xrandr.log"
+    return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
 
 
 def attends_kiosque(r, motif: str, *, deadline_s: float = 12.0) -> str:
@@ -404,3 +436,128 @@ def test_le_fichier_de_log_tourne_sans_grossir_sans_limite(tmp_path):
         proc.wait(timeout=10)
     assert (etat / "kiosk.log.1").exists()
     assert len((etat / "kiosk.log").read_text(encoding="utf-8")) < 5000
+
+
+# ── 4. L'écran se pose à l'envers : la rotation est un réglage du dépôt ──────
+# La dalle de ce kiosque est montée la tête en bas, donc « pas de rotation » est
+# chez nous une panne, pas un défaut neutre. Ce réglage vivait dans raspi-config
+# / config.txt, hors du dépôt : il s'est effacé un jour — reinstall, purge,
+# mise à jour — sans une ligne de journal, et rien dans la suite de tests ne
+# pouvait le remarquer. Il vit désormais dans kiosk.sh.
+
+# Sortie branchée + sortie débranchée : kiosk.sh ne doit toucher que la première.
+XRANDR_DROIT = """Screen 0: minimum 320 x 200, current 800 x 480, maximum 7680 x 7680
+HDMI-1 connected primary 800x480+0+0 (normal left inverted right x axis y axis) 154mm x 86mm
+DVI-0 disconnected (normal left inverted right x axis y axis)
+"""
+
+# xrandr énumère les rotations supportées en mettant la rotation EN COURS en
+# premier, entre parenthèses : c'est ce que lit kiosk.sh pour décider s'il doit
+# reprogrammer l'écran ou le laisser tranquille.
+XRANDR_DEJA_TOURNE = """Screen 0: minimum 320 x 200, current 480 x 800, maximum 7680 x 7680
+HDMI-1 connected primary 480x800+0+0 (inverted right normal left x axis y axis) 154mm x 86mm
+"""
+
+XRANDR_SANS_DALLE = """Screen 0: minimum 320 x 200, current 800 x 480, maximum 7680 x 7680
+DVI-0 disconnected (normal left inverted right x axis y axis)
+"""
+
+
+def test_le_kiosque_tourne_lecran_a_lenvers_par_defaut(tmp_path):
+    """Le défaut doit être le sens où l'écran est monté, pas le « normal »
+    théorique : sinon la panne revient dès qu'on oublie de remettre le réglage."""
+    r = kiosk_hote(tmp_path, {}, xrandr_etat=XRANDR_DROIT)
+    try:
+        log = attends_kiosque(r, "tourné en « inverted »")
+        assert "--output HDMI-1 --rotate inverted" in ordres_xrandr(r)
+        assert "DVI-0" not in " ".join(ordres_xrandr(r)), "une sortie débranchée doit rester tranquille"
+        assert "écran : inverted" in log, "le sens appliqué doit être lisible au démarrage"
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
+
+
+def test_rotation_deja_en_place_ne_reprogramme_pas_la_dalle(tmp_path):
+    """Le kiosque redémarre souvent (crash loop, mises à jour) : reprogrammer le
+    CRTC à chaque tour ferait clignoter l'écran en continu."""
+    r = kiosk_hote(tmp_path, {}, xrandr_etat=XRANDR_DEJA_TOURNE)
+    try:
+        log = attends_kiosque(r, "Chromium démarre")
+        time.sleep(0.3)
+        assert ordres_xrandr(r) == [], f"dalle déjà à l'envers, rien à reprogrammer : {ordres_xrandr(r)}"
+        assert "tourné en" not in log
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
+
+
+def test_le_sens_se_regle_sans_toucher_au_depot(tmp_path):
+    """Un écran monté à l'endroit, ou retourné à 90° : METEOPI_ECRAN_ROTATION
+    suffit, et « none » se comprend comme « rien », pas comme le défaut."""
+    for valeur, attendu in (("none", "normal"), ("normal", "normal"), ("right", "right")):
+        # Un sous-répertoire par valeur : le harnais installe son décor dans
+        # « tmp_path/hote », deux lancements côte à côte s'y marcheraient dessus.
+        r = kiosk_hote(tmp_path / valeur, {"METEOPI_ECRAN_ROTATION": valeur},
+                       xrandr_etat=XRANDR_DROIT)
+        try:
+            log = attends_kiosque(r, "Chromium démarre")
+            ordres = ordres_xrandr(r)
+            assert f"écran : {attendu}" in log, f"{valeur} devait donner {attendu}"
+            if attendu == "normal":
+                assert ordres == [], f"la dalle est déjà droite, rien à commander : {ordres}"
+            else:
+                assert f"--output HDMI-1 --rotate {attendu}" in ordres
+        finally:
+            stop_kiosque(r)
+            nettoie(r)
+
+
+def test_rotation_invalide_est_dite_et_repliee_sur_le_defaut(tmp_path):
+    """Comme pour les entiers : on ne tombe jamais silencieusement sur un défaut."""
+    r = kiosk_hote(tmp_path, {"METEOPI_ECRAN_ROTATION": "tordu"}, xrandr_etat=XRANDR_DROIT)
+    try:
+        log = attends_kiosque(r, "tourné en « inverted »")
+        assert "paramètres corrigés" in log
+        assert "METEOPI_ECRAN_ROTATION « tordu »" in log, "le fautif doit être nommé"
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
+
+
+def test_reglages_absents_du_env_ne_sont_pas_dits_corrige(tmp_path):
+    """Un .env qui ne définit rien doit laisser le journal net : cinq « corrections
+    imaginaires » à chaque démarrage noieraient le seul vrai rejet."""
+    r = kiosk_hote(tmp_path, {"METEOPI_ECRAN_ROTATION": "tordu"}, xrandr_etat=XRANDR_DROIT)
+    try:
+        log = attends_kiosque(r, "tourné en « inverted »")
+        assert "n'est pas un entier" not in log, "une variable absente n'est pas une valeur abusive"
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
+
+
+def test_panneau_qui_refuse_la_rotation_dit_le_firmware(tmp_path):
+    """Certains panneaux DSI ne se tournent pas côté X. Le journal doit donner la
+    solution (le firmware), pas seulement l'échec — et la dire une seule fois."""
+    r = kiosk_hote(tmp_path, {"XRANDR_CODE": "1"}, xrandr_etat=XRANDR_DROIT)
+    try:
+        log = attends_kiosque(r, "refuse la rotation")
+        assert "display_hdmi_rotate=2" in log, "la solution firmware doit être écrite"
+        time.sleep(0.5)
+        assert journal(r).count("refuse la rotation") == 1, "pas de message répété à chaque tour"
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
+
+
+def test_sans_dalle_connectee_le_kiosque_demarre_quand_meme(tmp_path):
+    """X lancé sans écran : on le dit, on ne meurt pas — l'écran branchera plus tard."""
+    r = kiosk_hote(tmp_path, {}, xrandr_etat=XRANDR_SANS_DALLE)
+    try:
+        log = attends_kiosque(r, "aucune sortie d'écran")
+        assert "inverted" in log, "le sens voulu doit être cité dans l'avertissement"
+        attends_kiosque(r, "Chromium démarre")
+        assert r["proc"].poll() is None
+    finally:
+        stop_kiosque(r)
+        nettoie(r)
