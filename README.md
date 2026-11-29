@@ -139,13 +139,23 @@ Le script :
 ### Logs & dépannage
 
 ```bash
-journalctl -u weather-api -f                      # logs API
-systemctl --user status weather-kiosk             # état du kiosque
+make doctor                                     # le rapport complet, en lecture seule
+journalctl -u weather-api -f                    # logs API     (service SYSTÈME)
+journalctl --user -u weather-kiosk -f           # logs KIOSQUE (service UTILISATEUR)
+systemctl --user status weather-kiosk           # état du kiosque
+cat ~/.local/state/meteopi/kiosk.log            # le kiosque double aussi sa sortie ici
 sudo systemctl restart weather-api
-curl -s localhost:8000/api/health                 # sonde de santé
+curl -s localhost:8000/api/health               # sonde de santé
 DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # pointer le kiosque vers un AUTRE serveur
                                                   # (sur l'autre machine : BIND_HOST à ouvrir)
 ```
+
+> **`journalctl -u weather-kiosk` répond « No entries found » : ce n'est pas un
+> bug.** `weather-kiosk` est un service **utilisateur** ; son journal est celui
+> de l'utilisateur, et il faut `journalctl --user`. Sans le `--user`, on croit
+> que le kiosque n'a rien dit alors qu'il a tout dit. Le vérifier :
+> `loginctl show-user pi -p Linger` doit répondre `linger=yes`, sinon le kiosque
+> n'a pas de session hors connexion et il ne démarre pas au boot.
 
 ### Écran tactile
 
@@ -165,6 +175,21 @@ DASH_URL=http://192.168.1.50:8000/ kiosk/kiosk.sh # pointer le kiosque vers un A
 | `CACHE_TTL` | `600` | TTL du cache (s) |
 | `PORT` | `8000` | port uvicorn |
 | `BIND_HOST` | `127.0.0.1` | interface d'écoute — **localhost par défaut**, voir ci-dessous |
+
+Les réglages du kiosque vivent dans le même `.env` (lus par
+`weather-kiosk.service`) et doivent être des **entiers** : en bash, `0.5` ou
+`30s` dans un calcul est une erreur *fatale*, et c'est exactement comme ça que
+le kiosque est mort en silence une première fois. Une valeur invalide est
+désormais rejetée, remplacée par le défaut, et écrite dans le journal.
+
+| Variable | Défaut | Description |
+|---|---|---|
+| `METEOPI_PAUSE_MIN` | `3` | attente avant relance de Chromium (s) ; double à chaque crash |
+| `METEOPI_PAUSE_MAX` | `30` | plafond de cette attente (s) |
+| `METEOPI_CRASH_AFTER` | `20` | Chromium mort avant ça (s) compte comme un crash |
+| `METEOPI_CRASH_STREAK` | `3` | crashes d'affilée ⇒ profil réinitialisé + GPU désactivé |
+| `METEOPI_LOG_MAX_BYTES` | `1048576` | rotation de `kiosk.log` |
+| `DASH_URL` | `http://127.0.0.1:8000/` | cible du kiosque, `http(s)://` obligatoire |
 
 ### 🔒 Exposition réseau
 

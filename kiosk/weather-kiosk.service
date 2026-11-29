@@ -2,15 +2,32 @@
 Description=MétéoPi — kiosque Chromium (écran tactile)
 Documentation=file:__INSTALL_DIR__/README.md
 After=graphical-session.target
-PartOf=graphical-session.target
+# Un kiosque n'a pas droit à la limite de redémarrages : sinon, après quelques
+# départs trop rapides, systemd verrouille l'unité en « failed » et elle ne
+# repart plus du tout toute seule.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=__INSTALL_DIR__/kiosk/kiosk.sh
+# Le .env du dépôt sert aussi au kiosque : METEOPI_PAUSE_*, DASH_URL…
+# Le « - » veut dire que l'absence de .env n'empêche pas le kiosque de démarrer.
+# (Mêmes valeurs que weather-api.service, qui les lit déjà.)
+EnvironmentFile=-__INSTALL_DIR__/.env
 Restart=always
 RestartSec=5
+# Si le noyau (OOM) tue un des processus du kiosque, l'unité continue :
+# c'est kiosk.sh qui relance Chromium, pas systemd qui met tout à bas.
+OOMPolicy=continue
 # Laisse 20 s à Chromium pour s'éteindre proprement
 TimeoutStopSec=20
+# Les journaux de ce service sont dans le journal UTILISATEUR :
+#   journalctl --user -u weather-kiosk -f
+# kiosk.sh double en plus toute sa sortie vers ~/.local/state/meteopi/kiosk.log
 
 [Install]
-WantedBy=graphical-session.target
+# default.target (et non graphical-session.target) : avec le linger, le kiosque
+# démarre au boot, même sans session ouverte, et il survit aux redémarrages du
+# bureau. graphical-session.target est arrivé trop tard ou s'est arrêté :
+# c'est ce qui laissait l'unité « inactive (dead) » sans jamais se relancer.
+WantedBy=default.target

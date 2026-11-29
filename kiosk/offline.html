@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MétéoPi — hors ligne</title>
+<!--
+  Page de repli du kiosque. Chargée quand l'API ne répond pas encore (ou plus),
+  elle REVIENT d'elle-même sur le dashboard dès que l'API revient.
+
+  C'est le chaînon qui manquait : Chromium ne recharge jamais une page tout
+  seul. Sans cette page, un redémarrage de Chromium pendant une panne d'API
+  laissait l'écran bloqué sur « 127.0.0.1 a refusé de se connecter »
+  jusqu'à l'intervention humaine.
+
+  kiosk.sh l'appelle avec le but en paramètre :
+      file:///…/kiosk/offline.html?u=http%3A%2F%2F127.0.0.1%3A8000%2F
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: grid; place-items: center;
+    background: #0a1120; color: #e9f0fc;
+    font: 500 16px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card { text-align: center; padding: 28px 34px; max-width: 620px; }
+  .icon { font-size: 62px; line-height: 1; filter: grayscale(.35); }
+  h1 { font-size: 27px; margin: 14px 0 6px; font-weight: 650; }
+  p { margin: 6px 0; color: #9fb2d0; }
+  code {
+    background: #1c2b45; padding: .12em .45em; border-radius: .3em;
+    font: 500 .92em/1.4 ui-monospace, Menlo, Consolas, monospace; color: #cfe0ff;
+  }
+  .dots { display: inline-block; width: 1.2em; text-align: left; }
+  .meta { font-size: 14px; color: #6f87a8; }
+  .bar {
+    margin: 22px auto 0; width: 210px; height: 3px; border-radius: 3px;
+    background: #1c2b45; overflow: hidden;
+  }
+  .bar i {
+    display: block; height: 100%; width: 40%; border-radius: 3px;
+    background: #4c8dff; animation: sweep 1.6s ease-in-out infinite;
+  }
+  @keyframes sweep { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon">🌦️</div>
+    <h1>MétéoPi hors ligne</h1>
+    <p>L'API météo ne répond pas sur <code id="target">…</code></p>
+    <p>Le kiosque revient tout seul dès qu'elle répond<span class="dots" id="dots"></span></p>
+    <p class="meta">
+      nouvel essai dans <span id="next">…</span> s ·
+      <span id="tries">0</span> tentatives ·
+      panne depuis <span id="since">0:00</span>
+    </p>
+    <div class="bar"><i></i></div>
+  </main>
+
+<script>
+(function () {
+  "use strict";
+
+  // But passé par kiosk.sh (?u=…), avec repli sur l'adresse par défaut :
+  // la page doit fonctionner même ouverte directement.
+  var params = new URLSearchParams(location.search);
+  var TARGET = params.get("u") || "http://127.0.0.1:8000/";
+  var HEALTH = TARGET.replace(/\/+$/, "") + "/api/health";
+  var EVERY_MS = 4000;
+
+  document.getElementById("target").textContent = TARGET;
+
+  var started = Date.now();
+  var tries = 0;
+  var nextAt = Date.now() + EVERY_MS;
+
+  function pad(n) { return n < 10 ? "0" + n : "" + n; }
+
+  function paint() {
+    var up = Date.now() - started;
+    document.getElementById("tries").textContent = String(tries);
+    document.getElementById("since").textContent =
+      Math.floor(up / 60000) + ":" + pad(Math.floor(up / 1000) % 60);
+    document.getElementById("next").textContent =
+      String(Math.max(0, Math.ceil((nextAt - Date.now()) / 1000)));
+    document.getElementById("dots").textContent = "··· ·"[Math.floor(up / 500) % 4];
+  }
+
+  // no-cors : une réponse opaque prouve que le serveur est joignable, sans
+  // dépendre des en-têtes CORS de l'API. Connexion refusée => TypeError.
+  function probe() {
+    tries += 1;
+    nextAt = Date.now() + EVERY_MS;
+    fetch(HEALTH, { mode: "no-cors", cache: "no-store" })
+      .then(function () { location.replace(TARGET); })
+      .catch(function () { paint(); });
+  }
+
+  paint();
+  setInterval(paint, 250);
+  probe();
+  setInterval(probe, EVERY_MS);
+})();
+</script>
+</body>
+</html>

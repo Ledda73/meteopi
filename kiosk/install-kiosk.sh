@@ -99,6 +99,14 @@ EOF
   as_user "cd '$REPO/web' && pnpm install && pnpm build"
 fi
 
+info "Droits des scripts"
+# Un dépôt déposé par rsync/SFTP, une copie depuis une clé USB, un clone au
+# umask capricieux : le bit exécutable se perd plus souvent qu'on ne le croit.
+# systemd ne rattrape pas ça — ExecStart échoue en 203/EXEC, l'unité part en
+# « failed » et l'écran reste sur « 127.0.0.1 a refusé de se connecter ».
+chmod +x "$REPO/kiosk/kiosk.sh" "$REPO/kiosk/doctor.sh" \
+         "$REPO/kiosk/install-kiosk.sh" "$REPO/scripts/run-api.sh"
+
 info "Service système : API (démarré au boot, réseau attendu)"
 sed -e "s#__INSTALL_DIR__#$REPO#g" -e "s#__USER__#$RUN_USER#g" \
   "$REPO/kiosk/weather-api.service" > /etc/systemd/system/weather-api.service
@@ -110,8 +118,23 @@ mkdir -p "$RUN_HOME/.config/systemd/user"
 sed "s#__INSTALL_DIR__#$REPO#g" \
   "$REPO/kiosk/weather-kiosk.service" > "$RUN_HOME/.config/systemd/user/weather-kiosk.service"
 chown -R "$RUN_USER:$RUN_USER" "$RUN_HOME/.config/systemd/user"
-loginctl enable-linger "$RUN_USER" 2>/dev/null || true
-su "$RUN_USER" -c 'systemctl --user daemon-reload && systemctl --user enable weather-kiosk.service'
+
+# Le kiosque est rattaché à default.target : il faut donc que le manager
+# systemd de l'utilisateur tourne au boot, ce que seul « linger » garantit.
+if loginctl enable-linger "$RUN_USER"; then
+  info "  linger activé pour $RUN_USER (le kiosque démarre au boot)"
+else
+  echo "⚠️  n'a pas pu activer le linger. À faire à la main :" >&2
+  echo "      sudo loginctl enable-linger $RUN_USER" >&2
+fi
+
+# disable avant enable : les [Install] ont changé (graphical-session.target →
+# default.target). Sans ce nettoyage, l'ancien lien symbolique resterait en
+# place et le kiosque redeviendrait otage de la session graphique.
+su "$RUN_USER" -c 'systemctl --user daemon-reload
+                   systemctl --user disable weather-kiosk.service 2>/dev/null || true
+                   systemctl --user enable weather-kiosk.service'
+
 # Démarre tout de suite si une session graphique est déjà ouverte.
 su "$RUN_USER" -c 'systemctl --user start weather-kiosk.service' 2>/dev/null || true
 
@@ -128,7 +151,12 @@ cat <<EOF
        ou /usr/share/X11/xorg.conf.d/ (calibreuse "libinput").
 
 Commandes utiles :
-  journalctl -u weather-api -f          # logs de l'API
-  systemctl --user status weather-kiosk # état du kiosque (en tant que $RUN_USER)
+  journalctl -u weather-api -f           # logs de l'API (service système)
+  systemctl --user status weather-kiosk  # état du kiosque (en tant que $RUN_USER)
+  journalctl --user -u weather-kiosk -f  # logs du kiosque : --user est OBLIGATOIRE,
+                                         # c'est un service utilisateur ; sans
+                                         # --user, journalctl répond « No entries »
+  tail -f ~/.local/state/meteopi/kiosk.log   # même chose, dans un fichier
+  ./kiosk/doctor.sh                      # diagnostic complet, avec verdict
   sudo systemctl restart weather-api
 EOF

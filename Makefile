@@ -1,5 +1,5 @@
 # MétéoPi — cibles de confort
-.PHONY: install api web build test run kiosk
+.PHONY: install api web build test run kiosk doctor
 
 install:            ## Installe toutes les dépendances (uv + pnpm)
 	cd api && uv sync
@@ -22,3 +22,6 @@ run: build          ## Build + serveur unique prod (API + dashboard sur :8000, l
 
 kiosk:              ## Installe le mode kiosque sur Raspberry Pi (sudo requis)
 	sudo ./kiosk/install-kiosk.sh
+
+doctor:             ## Pourquoi l'écran affiche une page d'erreur ? (lecture seule)
+	./kiosk/doctor.sh
